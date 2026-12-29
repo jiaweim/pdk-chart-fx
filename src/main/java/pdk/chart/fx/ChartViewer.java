@@ -1,14 +1,15 @@
 package pdk.chart.fx;
 
-import javafx.scene.control.ContextMenu;
-import javafx.scene.control.Menu;
-import javafx.scene.control.MenuItem;
+import javafx.geometry.Insets;
+import javafx.scene.control.*;
 import javafx.scene.input.ContextMenuEvent;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.Region;
 import javafx.scene.paint.Color;
 import javafx.scene.paint.Paint;
 import javafx.scene.shape.Rectangle;
 import javafx.stage.FileChooser;
+import javafx.stage.Window;
 import pdk.chart.Chart;
 import pdk.chart.fx.interaction.ChartMouseListenerFX;
 import pdk.chart.fx.interaction.ZoomHandlerFX;
@@ -17,14 +18,21 @@ import pdk.chart.swing.ChartMouseEvent;
 import pdk.chart.util.Args;
 import pdk.chart.util.ExportUtils;
 
-import java.io.File;
-import java.io.IOException;
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.*;
+import java.util.Objects;
 
 /**
  * A control for displaying a {@link pdk.chart.Chart} in JavaFX (embeds a
  * {@link ChartCanvas}, adds drag zooming and provides a popup menu for export
  * to PNG/JPG/SVG and PDF formats).  Many behaviours (tooltips, zooming etc) are
  * provided directly by the canvas.
+ * <p>
+ * As of this revision, each export action prompts the user for the output
+ * dimensions (mirroring the behaviour of the Swing {@code ChartPanel}), and
+ * the PNG export additionally supports a pixel scale factor for high-DPI
+ * output.
  */
 public class ChartViewer extends Region {
 
@@ -218,15 +226,18 @@ public class ChartViewer extends Region {
      * A handler for the export to PDF option in the context menu.
      */
     private void handleExportToPDF() {
+        ExportSize size = chooseExportSize("pt");
+        if (size == null) {
+            return; // user cancelled the size dialog
+        }
         FileChooser chooser = new FileChooser();
         chooser.setTitle("Export to PDF");
-        FileChooser.ExtensionFilter filter = new FileChooser.ExtensionFilter(
-                "Portable Document Format (PDF)", "*.pdf");
-        chooser.getExtensionFilters().add(filter);
+        chooser.getExtensionFilters().add(
+                new FileChooser.ExtensionFilter("Portable Document Format (PDF)", "*.pdf"));
         File file = chooser.showSaveDialog(getScene().getWindow());
         if (file != null) {
-            ExportUtils.writeAsPDF(this.canvas.getChart(), (int) getWidth(),
-                    (int) getHeight(), file);
+            ExportUtils.writeAsPDF(this.canvas.getChart(), size.width,
+                    size.height, file);
         }
     }
 
@@ -234,15 +245,18 @@ public class ChartViewer extends Region {
      * A handler for the export to SVG option in the context menu.
      */
     private void handleExportToSVG() {
+        ExportSize size = chooseExportSize("px");
+        if (size == null) {
+            return; // user cancelled the size dialog
+        }
         FileChooser chooser = new FileChooser();
         chooser.setTitle("Export to SVG");
-        FileChooser.ExtensionFilter filter = new FileChooser.ExtensionFilter(
-                "Scalable Vector Graphics (SVG)", "*.svg");
-        chooser.getExtensionFilters().add(filter);
+        chooser.getExtensionFilters().add(
+                new FileChooser.ExtensionFilter("Scalable Vector Graphics (SVG)", "*.svg"));
         File file = chooser.showSaveDialog(getScene().getWindow());
         if (file != null) {
-            ExportUtils.writeAsSVG(this.canvas.getChart(), (int) getWidth(),
-                    (int) getHeight(), file);
+            ExportUtils.writeAsSVG(this.canvas.getChart(), size.width,
+                    size.height, file);
         }
     }
 
@@ -250,16 +264,18 @@ public class ChartViewer extends Region {
      * A handler for the export to PNG option in the context menu.
      */
     private void handleExportToPNG() {
+        ExportSize size = chooseExportSize("px", true);
+        if (size == null) {
+            return; // user cancelled the size dialog
+        }
         FileChooser chooser = new FileChooser();
         chooser.setTitle("Export to PNG");
-        FileChooser.ExtensionFilter filter = new FileChooser.ExtensionFilter(
-                "Portable Network Graphics (PNG)", "*.png");
-        chooser.getExtensionFilters().add(filter);
+        chooser.getExtensionFilters().add(
+                new FileChooser.ExtensionFilter("Portable Network Graphics (PNG)", "*.png"));
         File file = chooser.showSaveDialog(getScene().getWindow());
         if (file != null) {
             try {
-                ExportUtils.writeAsPNG(this.canvas.getChart(), (int) getWidth(),
-                        (int) getHeight(), file);
+                saveAsPNG(file, size.width, size.height, size.scale);
             } catch (IOException ex) {
                 // FIXME: show a dialog with the error
                 throw new RuntimeException(ex);
@@ -271,20 +287,177 @@ public class ChartViewer extends Region {
      * A handler for the export to JPEG option in the context menu.
      */
     private void handleExportToJPEG() {
+        ExportSize size = chooseExportSize("px");
+        if (size == null) {
+            return; // user cancelled the size dialog
+        }
         FileChooser chooser = new FileChooser();
         chooser.setTitle("Export to JPEG");
-        FileChooser.ExtensionFilter filter = new FileChooser.ExtensionFilter("JPEG", "*.jpg");
-        chooser.getExtensionFilters().add(filter);
+        chooser.getExtensionFilters().add(
+                new FileChooser.ExtensionFilter("JPEG", "*.jpg"));
         File file = chooser.showSaveDialog(getScene().getWindow());
         if (file != null) {
             try {
-                ExportUtils.writeAsJPEG(this.canvas.getChart(), (int) getWidth(),
-                        (int) getHeight(), file);
+                ExportUtils.writeAsJPEG(this.canvas.getChart(), size.width,
+                        size.height, file);
             } catch (IOException ex) {
                 // FIXME: show a dialog with the error
                 throw new RuntimeException(ex);
             }
         }
+    }
+
+    /**
+     * Renders a PNG at the requested pixel dimensions.  A scale factor
+     * greater than 1.0 produces a higher pixel density while preserving the
+     * logical chart layout (for example, 800 by 600 at scale 2 produces a
+     * 1600 by 1200 PNG).  The scale affects pixel count, not DPI metadata.
+     *
+     * @param file   the output file ({@code null} not permitted).
+     * @param width  positive logical chart width.
+     * @param height positive logical chart height.
+     * @param scale  finite pixel ratio of at least 1.0.
+     * @throws IllegalArgumentException if the dimensions or scale are invalid
+     *                                  or the resulting pixel count exceeds
+     *                                  the integer range.
+     * @throws IOException              if the image cannot be written.
+     */
+    public void saveAsPNG(File file, int width, int height, double scale)
+            throws IOException {
+        Objects.requireNonNull(file, "file");
+        checkExportSize(width, height);
+        if (!Double.isFinite(scale) || scale < 1.0) {
+            throw new IllegalArgumentException(
+                    "PNG scale must be finite and at least 1.0.");
+        }
+        long w = Math.round(width * scale);
+        long h = Math.round(height * scale);
+        if (w > Integer.MAX_VALUE || h > Integer.MAX_VALUE
+                || w * h > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "Resulting PNG dimensions are too large.");
+        }
+        if (scale == 1.0) {
+            ExportUtils.writeAsPNG(this.canvas.getChart(), width, height, file);
+            return;
+        }
+        BufferedImage image = this.canvas.getChart().createBufferedImage(
+                (int) w, (int) h, (double) width, (double) height, null);
+        try (OutputStream out = new BufferedOutputStream(
+                new FileOutputStream(file))) {
+            ImageIO.write(image, "png", out);
+        }
+    }
+
+    /**
+     * Validates that the export dimensions are positive and, for raster
+     * formats, that the pixel count fits within the integer range.
+     *
+     * @param width  the width.
+     * @param height the height.
+     * @throws IllegalArgumentException if a dimension is invalid.
+     */
+    private void checkExportSize(int width, int height) {
+        if (width <= 0 || height <= 0
+                || (long) width * height > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "Invalid export dimensions.");
+        }
+    }
+
+    /**
+     * Returns the current display render scale for the viewer, mirroring the
+     * Swing {@code ChartPanel} behaviour of defaulting the PNG scale to the
+     * screen's pixel density (e.g. 2.0 on a HiDPI display).  Falls back to
+     * {@code 1.0} when the scale cannot be determined (e.g. the viewer is not
+     * yet attached to a scene or window).
+     *
+     * @return a finite scale of at least 1.0.
+     */
+    private double currentRenderScale() {
+        double factor = 1.0;
+        if (getScene() != null && getScene().getWindow() != null) {
+            Window window = getScene().getWindow();
+            factor = Math.max(window.getRenderScaleX(), window.getRenderScaleY());
+        }
+        if (!Double.isFinite(factor) || factor < 1.0) {
+            factor = 1.0;
+        }
+        return factor;
+    }
+
+
+    /**
+     * Prompts the user for the export dimensions without resizing the viewer.
+     * The initial values are the current viewer dimensions (or 1 if the
+     * viewer has not yet been laid out).
+     *
+     * @param unit         the dimension unit label, e.g. "px" or "pt".
+     * @param includeScale whether to include a pixel scale selector (PNG only).
+     * @return the chosen size and scale, or {@code null} if the user cancels.
+     */
+    private ExportSize chooseExportSize(String unit, boolean includeScale) {
+        Dialog<ButtonType> dialog = new Dialog<>();
+        dialog.setTitle("Export Size");
+        dialog.setHeaderText("Enter the export dimensions");
+        ButtonType ok = new ButtonType("OK", ButtonBar.ButtonData.OK_DONE);
+        dialog.getDialogPane().getButtonTypes().addAll(ok, ButtonType.CANCEL);
+
+        TextField widthField = new TextField(
+                Integer.toString(Math.max(1, (int) getWidth())));
+        TextField heightField = new TextField(
+                Integer.toString(Math.max(1, (int) getHeight())));
+
+        GridPane grid = new GridPane();
+        grid.setHgap(8);
+        grid.setVgap(6);
+        grid.setPadding(new Insets(10));
+        grid.add(new Label("Width (" + unit + "):"), 0, 0);
+        grid.add(widthField, 1, 0);
+        grid.add(new Label("Height (" + unit + "):"), 0, 1);
+        grid.add(heightField, 1, 1);
+
+        ChoiceBox<Double> scaleBox = null;
+        if (includeScale) {
+            scaleBox = new ChoiceBox<>();
+            scaleBox.getItems().addAll(1.0, 1.25, 1.5, 2.0, 3.0, 4.0);
+            double factor = currentRenderScale();
+            scaleBox.setValue(factor);
+            grid.add(new Label("Scale:"), 0, 2);
+            grid.add(scaleBox, 1, 2);
+        }
+        dialog.getDialogPane().setContent(grid);
+
+        // 拦截非法输入，非法时 consume 阻止关闭
+        dialog.getDialogPane().lookupButton(ok).addEventFilter(
+                javafx.event.ActionEvent.ACTION, e -> {
+                    try {
+                        int w = Integer.parseInt(widthField.getText().trim());
+                        int h = Integer.parseInt(heightField.getText().trim());
+                        checkExportSize(w, h);
+                    } catch (IllegalArgumentException ex) {
+                        e.consume();
+                    }
+                });
+
+        if (dialog.showAndWait().orElse(ButtonType.CANCEL) != ok) {
+            return null; // user cancelled
+        }
+        int w = Integer.parseInt(widthField.getText().trim());
+        int h = Integer.parseInt(heightField.getText().trim());
+        double scale = (scaleBox != null) ? scaleBox.getValue() : 1.0;
+        return new ExportSize(w, h, scale);
+    }
+
+
+    /**
+     * Prompts the user for the export dimensions without a scale selector.
+     *
+     * @param unit the dimension unit label, e.g. "px" or "pt".
+     * @return the chosen size, or {@code null} if the user cancels.
+     */
+    private ExportSize chooseExportSize(String unit) {
+        return chooseExportSize(unit, false);
     }
 
     /**
@@ -314,5 +487,19 @@ public class ChartViewer extends Region {
         this.zoomRectangle.setVisible(false);
     }
 
-}
+    /**
+     * An immutable holder for the dimensions (and optional pixel scale)
+     * chosen in the export size dialog.
+     */
+    private static final class ExportSize {
+        private final int width;
+        private final int height;
+        private final double scale;
 
+        ExportSize(int width, int height, double scale) {
+            this.width = width;
+            this.height = height;
+            this.scale = scale;
+        }
+    }
+}
